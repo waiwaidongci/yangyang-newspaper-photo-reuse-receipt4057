@@ -74,21 +74,48 @@ def candidates(db, shelf, reader, query):
         weight = decisions.relevance(query, record["payload"], shelf["clock"])
         if weight is not None:
             scored.append((weight, record))
-    for weight, record in decisions.narrow(scored):
-        if not reader.permits(record["scope"]):
+    for item in decisions.narrow(scored):
+        if not reader.permits(item[1]["scope"]):
             redacted = True
             continue
-        visible.append((weight, record))
+        visible.append(item)
+    # Candidate order is a domain-only, deterministic ranking. Lexical term
+    # scores stay available for explanation but never reorder candidates, so
+    # background filing records without search terms cannot move the principal.
+    visible.sort(key=decisions.preference_key)
     lexical = _lexical_scores(db, shelf, visible, query["words"])
-    visible.sort(key=lambda item: (-item[0], -lexical.get(item[1]["document"], 0), item[1]["document"]))
     return visible, redacted, lexical
 
 
 def citation(record, shelf, reader, channel):
     fields = {"document": record["document"], "edition": shelf["active"], "revision": record["digest"],
               "heading": record["payload"]["heading"], "quotation": record["payload"]["quotation"]}
-    return fields | {"reference": payload_hash(fields | {"shelf": shelf["id"], "actor": reader.actor,
-                                                          "epoch": reader.epoch, "channel": channel})}
+    # The reference fingerprints the immutable content revision and the reader,
+    # not the active edition label, so a filing-only release that preserves the
+    # same revision keeps the same citable reference.
+    return fields | {"reference": payload_hash(
+        {"document": record["document"], "revision": record["digest"],
+         "heading": record["payload"]["heading"], "quotation": record["payload"]["quotation"],
+         "shelf": shelf["id"], "actor": reader.actor, "epoch": reader.epoch, "channel": channel})}
+
+
+def _citation_fingerprint(citations):
+    """Project citations to content/reader-bound fields, dropping edition labels."""
+    return [{key: value for key, value in item.items() if key != "edition"} for item in citations]
+
+
+def decision_proof(query, reader, channel, decision, citations):
+    """Fingerprint of the substantive decision.
+
+    It deliberately excludes edition, generation and clock. A release that only
+    appends background filing records (no search terms and no license-scope
+    change) keeps the same query, decision and content revisions, so prepared
+    dossiers stay valid. Edition or withdrawal-rule changes alter the decision
+    or cited revisions and therefore still rotate this proof.
+    """
+    return payload_hash({"shelf": reader.shelf, "actor": reader.actor, "epoch": reader.epoch,
+                         "channel": channel, "query": query, "decision": decision,
+                         "citations": _citation_fingerprint(citations)})
 
 
 def normalize(raw):
@@ -107,7 +134,8 @@ def answer(db, raw):
     citations = [citation(record, shelf, reader, request["channel"]) for record in references]
     core = {"edition": shelf["active"], "generation": shelf["generation"], "profile_epoch": reader.epoch,
             "query": request["query"], "channel": request["channel"], "decision": decision, "citations": citations}
-    return core | {"clock": shelf["clock"], "proof": payload_hash(core)}
+    return core | {"clock": shelf["clock"],
+                   "proof": decision_proof(request["query"], reader, request["channel"], decision, citations)}
 
 
 def verify(db, data):

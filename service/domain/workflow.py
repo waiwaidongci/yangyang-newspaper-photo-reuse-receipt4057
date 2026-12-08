@@ -39,4 +39,20 @@ ACTIONS = {
     "withdraw-evidence-copy": desk.withdraw,
 }
 
-REPLAY_ACTIONS = set()
+# Writes that produce durable state or certificates are safe to replay with the
+# same Idempotency-Key: a retried batch returns the single stored receipt instead
+# of applying twice. Read actions intentionally stay out, so they always observe
+# the current edition and permission epoch.
+REPLAY_ACTIONS = {
+    "open-evidence-shelf",
+    "advance-evidence-clock",
+    "stage-photo-rights-edition",
+    "publish-photo-rights-edition",
+    "register-audience",
+    "revoke-audience",
+    "open-photo-placement-file",
+    "refine-evidence-question",
+    "prepare-evidence-copy",
+    "issue-evidence-copy",
+    "withdraw-evidence-copy",
+}

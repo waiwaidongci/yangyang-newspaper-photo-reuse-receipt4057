@@ -89,6 +89,24 @@ def _refresh(db, file, turn):
     return saved, current
 
 
+def disposition(saved, current):
+    """Choose whether to honour the original proof or require a fresh one.
+
+    The decision is driven solely by the substantive decision proof. A
+    background filing release that leaves the decision and citations untouched
+    keeps the original certificate valid, even though the edition moved; an
+    edition or withdrawal-rule change rotates the proof and forces renewal.
+    """
+    if current["proof"] == saved["proof"] and current["decision"]["issuable"]:
+        return {"outcome": "original_certificate_retained", "renewal_required": False,
+                "trade_off": "沿用原证：保留已签发指印与原始版次，代价是不反映仅作归卷的最新版次元数据。"}
+    if current["decision"]["issuable"]:
+        return {"outcome": "certificate_renewed", "renewal_required": True,
+                "trade_off": "换发新证：采用当前版次的最新决策，代价是原备卷指印作废、需以新回合重新校对签发。"}
+    return {"outcome": "certificate_unavailable", "renewal_required": True,
+            "trade_off": "无法保原证：当前证据已不可签发（撤稿或权限变化），原备卷只能停用、不能换发。"}
+
+
 def reread(db, data):
     releases.fields(data, ("file", "actor", "turn"))
     file = own_file(db, data["file"], data["actor"])
@@ -108,9 +126,9 @@ def prepare(db, data):
     if previous:
         if (previous["file"], previous["turn"], previous["proof"]) != (file["id"], saved["turn"], saved["proof"]):
             raise ServiceError(409, "copy_conflict", "Copy identifier already reserved")
-        return {"copy": copy, "status": previous["status"]}
+        return {"copy": copy, "status": previous["status"], "disposition": disposition(saved, current)}
     db.execute("INSERT INTO evidence_copies VALUES(?,?,?,'pending',?)", (copy, file["id"], saved["turn"], saved["proof"]))
-    return {"copy": copy, "status": "pending"}
+    return {"copy": copy, "status": "pending", "disposition": disposition(saved, current)}
 
 
 def _copy(db, data):
@@ -127,12 +145,13 @@ def issue(db, data):
     file, row = _copy(db, data)
     if row["status"] == "withdrawn":
         raise ServiceError(410, "copy_withdrawn", "This evidence copy has been withdrawn")
-    _, current = _refresh(db, file, row["turn"])
+    saved, current = _refresh(db, file, row["turn"])
     if current["proof"] != row["proof"] or not current["decision"]["issuable"]:
         raise ServiceError(410, "copy_stale", "The evidence proof no longer matches the live edition")
     db.execute("UPDATE evidence_copies SET status='issued' WHERE id=?", (row["id"],))
     return {"copy": row["id"], "status": "issued", "edition": current["edition"], "decision": current["decision"],
-            "citations": current["citations"], "receipt": payload_hash({"copy": row["id"], "proof": row["proof"]})}
+            "citations": current["citations"], "disposition": disposition(saved, current),
+            "receipt": payload_hash({"copy": row["id"], "proof": row["proof"]})}
 
 
 def withdraw(db, data):

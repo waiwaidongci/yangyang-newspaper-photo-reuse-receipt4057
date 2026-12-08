@@ -115,6 +115,24 @@ def _preference(record):
     return box["width"] * box["height"], source["print_days"][1] - source["print_days"][0]
 
 
+def preference_key(item):
+    """Domain ranking key for a covering candidate.
+
+    Business geometry (covered area, then reserved print window) always wins.
+    The document identifier is only a deterministic tie-breaker so that
+    background filing records can never reorder two equivalent licenses.
+    """
+    overlap, record = item
+    source = record["payload"]
+    box = source["placement"]
+    return (-overlap, *_preference(record), record["document"])
+
+
+def principal_license(licenses):
+    """Pick the single principal license with a stable, domain-only rule."""
+    return min(licenses, key=lambda row: (*_preference(row), row["document"]))
+
+
 def decide(question, ranked, reader, channel, hidden, clock):
     if channel not in CHANNELS or hidden or not ranked:
         return unverified()
@@ -127,14 +145,14 @@ def decide(question, ranked, reader, channel, hidden, clock):
         available = [(overlap, row) for overlap, row in ranked if row["payload"]["kind"] == "license"]
         suggestion = _suggest_placement(question["placement"], available)
         return result("requested_layout_uncovered", False, area_mm2=area, review_box=suggestion), [row for _, row in available]
-    best = min(_preference(row) for row in licenses)
-    principal = [row for row in licenses if _preference(row) == best]
-    credit = [row for _, row in ranked if row["payload"]["kind"] == "credit"]
-    sources = principal + credit
+    chosen = principal_license(licenses)
+    credit = sorted((row for _, row in ranked if row["payload"]["kind"] == "credit"),
+                    key=lambda row: row["document"])
+    sources = [chosen] + credit
     credits = {row["payload"]["credit"] for row in sources}
     if len(credits) != 1:
         return result("credit_review_required", False), sources
-    bound = principal[0]["payload"]["placement"]
+    bound = chosen["payload"]["placement"]
     if reader.role == "visitor" and channel == "commemorative-print":
         return result("editor_review_required", False, page=question["page"]), sources
     x1, y1, x2, y2 = _bounds(question["placement"])
@@ -154,7 +172,8 @@ def _suggest_placement(requested, available):
     if not available:
         return None
     best_overlap = max(overlap for overlap, _ in available)
-    best = min((row for overlap, row in available if overlap == best_overlap), key=_preference)
+    best = min((row for overlap, row in available if overlap == best_overlap),
+               key=lambda row: (*_preference(row), row["document"]))
     left, top, right, bottom = _bounds(requested)
     a, b, c, d = _bounds(best["payload"]["placement"])
     x, y = max(left, a), max(top, b)
